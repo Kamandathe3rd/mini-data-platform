@@ -1,0 +1,47 @@
+# ============================================================
+# CI/CD pipeline for the Mini Data Platform
+#   Part 1 (now):     lint + validate + build on every push / PR
+#   Part 2 (Phase 4): deploy the stack + end-to-end data-flow test
+# ============================================================
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:        # adds a "Run workflow" button on GitHub
+
+jobs:
+  lint-and-build:
+    name: Lint and build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v6
+
+      - name: Set up Python 3.12 (same as the Airflow image)
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python packages (pinned)
+        run: pip install -r requirements.txt
+
+      - name: Lint Python with flake8
+        run: flake8
+
+      - name: Lint the Airflow Dockerfile with hadolint
+        uses: hadolint/hadolint-action@v3.3.0
+        with:
+          dockerfile: config/airflow/Dockerfile
+
+      - name: Create .env from the template
+        run: cp .env.example .env
+
+      - name: Validate docker-compose.yml
+        run: docker compose config --quiet
+
+      - name: Build the Docker images
+        run: docker compose build

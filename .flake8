@@ -1,0 +1,4 @@
+[flake8]
+# One set of style rules, used both on your PC and in CI
+max-line-length = 79
+exclude = .git,__pycache__,.venv,data,logs

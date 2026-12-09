@@ -3,3 +3,4 @@
 # Airflow's own packages are in config/airflow/requirements.txt.
 faker==40.69.0       # realistic fake sales data
 boto3==1.43.117      # upload CSVs to MinIO (same version Airflow 3.4.0 uses)
+flake8==7.5.0        # Python linter (same rules locally and in CI)
