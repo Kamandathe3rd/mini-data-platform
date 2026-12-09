@@ -1,0 +1,5 @@
+# Extra packages for the Airflow container.
+# Versions match the official Airflow 3.4.0 constraints (Python 3.12).
+apache-airflow-providers-amazon==9.39.0    # S3Hook / S3KeySensor -> reads files from MinIO
+apache-airflow-providers-postgres==7.1.1   # PostgresHook -> loads clean data into PostgreSQL
+pandas==3.1.0                              # data cleaning and transformation

@@ -1,0 +1,220 @@
+# ============================================================
+# Mini Data Platform - Docker Compose
+# Start:  docker compose up -d      Stop: docker compose down
+# ============================================================
+name: mini-data-platform
+
+# ---------- Shared Airflow settings (reused by every Airflow service) ----------
+x-airflow-common: &airflow-common
+  build: ./config/airflow
+  image: mini-data-platform-airflow:3.4.0
+  user: "${AIRFLOW_UID}:0"
+  environment:
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/airflow
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET}
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "30"
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - airflow_logs:/opt/airflow/logs
+  networks:
+    - data_platform
+
+services:
+
+  # ---------- PostgreSQL: stores the clean, processed data ----------
+  postgres:
+    image: postgres:17.12
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./config/postgres/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - data_platform
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ---------- MinIO: S3-compatible storage for raw CSV files ----------
+  # Chainguard build (official MinIO images are no longer published).
+  # Pinned by digest because the free tier only offers the "latest" tag.
+  minio:
+    image: cgr.dev/chainguard/minio@sha256:b76ffa2ab2e8ce1e2616995370c6c512c8acca40643f3c4240be6b1a67ae504c
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    ports:
+      - "9000:9000"   # S3 API (used by Airflow and the data generator)
+      - "9001:9001"   # Web console (for you, in the browser)
+    volumes:
+      - minio_data:/data
+    networks:
+      - data_platform
+
+  # ---------- One-off helper: creates the raw-sales bucket, then exits ----------
+  minio-init:
+    image: cgr.dev/chainguard/minio-client@sha256:c90807a9980c5e12ade4a73c332dcc3849848cdfe8f81aaff6187e7807251ae6
+    depends_on:
+      - minio
+    environment:
+      # mc reads its login from MC_HOST_<alias> = http://user:password@host:port
+      MC_HOST_local: http://${MINIO_ROOT_USER}:${MINIO_ROOT_PASSWORD}@minio:9000
+    entrypoint: [ "/bin/sh", "-c" ]
+    command:
+      - |
+        until mc ls local > /dev/null 2>&1; do
+          echo "Waiting for MinIO..."
+          sleep 2
+        done
+        mc mb --ignore-existing local/${MINIO_BUCKET}
+        echo "Bucket ready: ${MINIO_BUCKET}"
+    restart: "no"
+    networks:
+      - data_platform
+
+  # ---------- Airflow (1/5): one-off setup - creates tables + admin user ----------
+  airflow-init:
+    <<: *airflow-common
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        until airflow db check > /dev/null 2>&1; do
+          echo "Waiting for Postgres..."
+          sleep 3
+        done
+        set -e
+        airflow db migrate
+        airflow users create --username "${AIRFLOW_ADMIN_USER}" --password "${AIRFLOW_ADMIN_PASSWORD}" --firstname Admin --lastname User --role Admin --email admin@example.com
+        echo "Airflow is initialised"
+    restart: "no"
+
+  # ---------- Airflow (2/5): API server = web UI + REST API ----------
+  airflow-apiserver:
+    <<: *airflow-common
+    command: api-server
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [ "CMD", "curl", "--fail", "http://localhost:8080/api/v2/version" ]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  # ---------- Airflow (3/5): scheduler = decides what runs when, and runs it ----------
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    restart: unless-stopped
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [ "CMD", "curl", "--fail", "http://localhost:8974/health" ]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  # ---------- Airflow (4/5): DAG processor = reads your files in dags/ ----------
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    restart: unless-stopped
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [ "CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"' ]
+      interval: 30s
+      timeout: 30s
+      retries: 5
+      start_period: 30s
+
+  # ---------- Airflow (5/5): triggerer = handles "waiting" tasks efficiently ----------
+  airflow-triggerer:
+    <<: *airflow-common
+    command: triggerer
+    restart: unless-stopped
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [ "CMD-SHELL", 'airflow jobs check --job-type TriggererJob --hostname "$${HOSTNAME}"' ]
+      interval: 30s
+      timeout: 30s
+      retries: 5
+      start_period: 30s
+
+
+  # ---------- Metabase: dashboards and charts ----------
+  # Stores its OWN settings (users, dashboards) in the "metabase" database,
+  # so nothing is lost when the container is recreated.
+  metabase:
+    image: metabase/metabase:v0.64.11.x@sha256:004a36552657fc29b4f06aebcb16005c0bff2285f6b872c91dbc1e2d0b7123fb
+    restart: unless-stopped
+    environment:
+      MB_DB_TYPE: postgres
+      MB_DB_HOST: postgres
+      MB_DB_PORT: 5432
+      MB_DB_DBNAME: metabase
+      MB_DB_USER: ${POSTGRES_USER}
+      MB_DB_PASS: ${POSTGRES_PASSWORD}
+      JAVA_TIMEZONE: Africa/Johannesburg
+      MB_SESSION_SECRET_KEY: ${METABASE_SESSION_SECRET}
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "curl --fail http://localhost:3000/api/health || exit 1" ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+    networks:
+      - data_platform
+
+# ---------- Named volumes: data survives "docker compose down" ----------
+volumes:
+  postgres_data:
+  minio_data:
+  airflow_logs:
+
+# ---------- One private network so services find each other by name ----------
+networks:
+  data_platform:
+    driver: bridge
