@@ -1,0 +1,5 @@
+# Python packages for running things on YOUR PC (Python 3.12):
+# the data generator now, tests and linting later.
+# Airflow's own packages are in config/airflow/requirements.txt.
+faker==40.69.0       # realistic fake sales data
+boto3==1.43.117      # upload CSVs to MinIO (same version Airflow 3.4.0 uses)
