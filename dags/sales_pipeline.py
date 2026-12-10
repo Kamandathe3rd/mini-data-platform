@@ -31,7 +31,7 @@ log = logging.getLogger(__name__)
 MINIO_CONN_ID = "minio_s3"
 POSTGRES_CONN_ID = "sales_dw"
 INCOMING_PREFIX = "incoming/"
-PROCESSED_PREFIX = "processed/"
+PROCESSED_PREFIX = "archive/"   # DELIBERATE BUG for the CI demo
 
 # Upsert: a re-loaded order updates its row instead of duplicating it
 UPSERT_SALES_SQL = f"""
