@@ -48,3 +48,63 @@ jobs:
 
       - name: Build the Docker images
         run: docker compose build
+
+
+        # ----------------------------------------------------------------
+        # CD + data-flow validation: deploy the whole stack on this runner
+        # (the test environment), push a real file through it, tear it down
+        # ----------------------------------------------------------------
+  deploy-and-test:
+    name: Deploy to test environment + data-flow test
+    needs: lint-and-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v6
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python packages (pinned)
+        run: pip install -r requirements.txt
+
+      - name: Create a throw-away .env with fresh random secrets
+        run: |
+          cp .env.example .env
+          set_value() {
+            grep -q "^$1=" .env || { echo "::error::$1 missing from .env.example"; exit 1; }
+            echo "::add-mask::$2"
+            sed -i "s|^$1=.*|$1=$2|" .env
+          }
+          random() { openssl rand -hex 16; }
+          set_value POSTGRES_PASSWORD "$(random)"
+          set_value MINIO_ROOT_PASSWORD "$(random)"
+          set_value AIRFLOW_FERNET_KEY "$(python -c 'import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())')"
+          set_value AIRFLOW_JWT_SECRET "$(random)"
+          set_value AIRFLOW_ADMIN_PASSWORD "$(random)"
+          set_value METABASE_ADMIN_PASSWORD "$(random)1"
+          set_value METABASE_SESSION_SECRET "$(random)"
+          set_value METABASE_READER_PASSWORD "$(random)"
+          echo "Created .env with $(grep -c '^[A-Z_]*=' .env) settings"
+
+      - name: Deploy the stack (build, start, wait until healthy)
+        run: docker compose up -d --build --wait --wait-timeout 600
+
+      - name: "Data-flow test: MinIO -> Airflow -> PostgreSQL -> Metabase API"
+        env:
+          RUN_INTEGRATION: "1"
+        run: pytest tests/integration -v --tb=short
+
+      - name: Show container status and logs (only if something failed)
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color --tail=150
+
+      - name: Tear down the test environment
+        if: always()
+        run: docker compose down -v

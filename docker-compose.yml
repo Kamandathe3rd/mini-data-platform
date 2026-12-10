@@ -42,7 +42,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
       METABASE_READER_PASSWORD: ${METABASE_READER_PASSWORD}
     ports:
-      - "5432:5432"
+      - "${POSTGRES_HOST_PORT:-5432}:5432"   # host port is configurable (.env)
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./config/postgres/init:/docker-entrypoint-initdb.d:ro

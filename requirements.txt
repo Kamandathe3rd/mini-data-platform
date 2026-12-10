@@ -6,3 +6,5 @@ boto3==1.43.117      # upload CSVs to MinIO (same version Airflow 3.4.0 uses)
 flake8==7.5.0        # Python linter (same rules locally and in CI)
 pandas==3.1.0        # data cleaning (same version as the Airflow image)
 pytest==9.2.0        # unit tests (run locally and in CI)
+requests==2.34.2        # call the Airflow and Metabase APIs (integration test)
+psycopg[binary]==3.3.6  # query PostgreSQL from the integration test
