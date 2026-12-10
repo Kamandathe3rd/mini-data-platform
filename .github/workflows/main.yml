@@ -7,9 +7,9 @@ name: CI/CD
 
 on:
   push:
-    branches: [main]
+    branches: [ main ]
   pull_request:
-    branches: [main]
+    branches: [ main ]
   workflow_dispatch:        # adds a "Run workflow" button on GitHub
 
 jobs:
@@ -31,6 +31,9 @@ jobs:
 
       - name: Lint Python with flake8
         run: flake8
+
+      - name: Run unit tests with pytest
+        run: pytest
 
       - name: Lint the Airflow Dockerfile with hadolint
         uses: hadolint/hadolint-action@v3.3.0
